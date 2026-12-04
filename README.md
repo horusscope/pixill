@@ -10,13 +10,15 @@ weather in one window that sits on the wallpaper, underneath everything else.
 Pixill was written to replace the Windows Widgets board for the two things its
 author actually looked at. On the author's machine the Widgets board was
 holding about 770 MB of memory. Pixill holds about 50 MB, makes no network
-requests while it is covered by another window, and is a single 175 KB exe
+requests while it is covered by another window, and is a single 180 KB exe
 that builds with the compiler already inside Windows.
 
 - **Stocks:** name, a zig-zag trend arrow, price, and the day's change in
   points and percent.
 - **Weather:** the temperature now, then seven days of low, high, chance of
   rain, and a 24-hour rain chart per day.
+- **Tasks:** a progress bar for any long-running job on your machine, fed by a
+  small JSON file ([how](#showing-a-jobs-progress)).
 - **Quiet:** it refreshes only when it is due *and* you can see it.
 - **Yours:** a plain JSON file holds every setting and reloads when you save it.
 - **No accounts, no keys, no installer.**
@@ -43,7 +45,7 @@ directly with every other.
 You need Windows 10 or 11. Pick one from the
 [latest release](https://github.com/horusscope/pixill/releases/latest):
 
-| | `Pixill.exe` | `Pixill-1.0.2.msi` |
+| | `Pixill.exe` | `Pixill-1.1.0.msi` |
 |---|---|---|
 | What it is | The whole program in one file | An installer |
 | Where it goes | Wherever you put it | `C:\Program Files\Pixill`, with a Start menu entry |
@@ -70,7 +72,7 @@ yet, so SmartScreen may still warn the first time you run one;
 pending.
 
 Installer switches, for scripted installs:
-`msiexec /i Pixill-1.0.2.msi AUTOSTART=0` leaves it out of Windows start-up,
+`msiexec /i Pixill-1.1.0.msi AUTOSTART=0` leaves it out of Windows start-up,
 and `LAUNCH=0` stops it starting when the install finishes. Uninstalling
 leaves your settings file in place.
 
@@ -84,6 +86,67 @@ Nothing has to be installed for this either.
    `bin\Pixill.exe` in a few seconds.
 3. Run `bin\Pixill.exe`.
 
+## Showing a job's progress
+
+![Three task panes: one finished, one overdue, one counting](docs/tasks.png)
+
+Any program, script or AI agent on the machine can put a progress bar on the
+widget. Each job gets its own pane under the weather: what it is doing now,
+percent, time left, and a bar. Panes appear only while there is a job to show.
+Pixill makes no network request for this and does not poll: Windows tells it
+when a file in the folder changes.
+
+**The contract, in full:**
+
+1. Write one JSON file per job into `%LOCALAPPDATA%\Pixill\tasks\`
+   (`<id>.json`; create the folder if it is missing).
+2. Describe the job as **segments** in the order they will run. Give each a
+   short `name` (it is shown on the widget, so say what is happening:
+   "downloading model", not "step 2"), a guessed duration `est_s` in seconds,
+   and a number of `ticks` if its progress can be counted (files, rows,
+   epochs), else `1`.
+3. Rewrite the whole file as the job moves: raise `done` on the running
+   segment, mark segments `done` with their `ended` time, set `updated` to
+   now on every write. Write to a temporary name and rename it over the old
+   file. Two writes a second is plenty.
+4. Finish by setting the job's `state` to `done` or `failed` and `ended` to
+   now. The pane stays five minutes, then leaves. Deleting the file removes
+   the pane at once.
+
+```json
+{
+  "id": "nightly", "title": "nightly build", "state": "running",
+  "started": 1796371200.0, "updated": 1796371290.5, "ended": 0,
+  "segments": [
+    { "name": "compiling", "est_s": 600, "ticks": 240,  "done": 240, "state": "done",    "started": 1796371200.0, "ended": 1796371260.0 },
+    { "name": "testing",   "est_s": 900, "ticks": 1800, "done": 310, "state": "running", "started": 1796371260.0, "ended": 0 },
+    { "name": "packaging", "est_s": 60,  "ticks": 1,    "done": 0,   "state": "pending", "started": 0,            "ended": 0 }
+  ]
+}
+```
+
+Times are Unix seconds. A job's `state` is `running`, `done` or `failed`; a
+segment's is `pending`, `running` or `done`.
+
+The guesses only need to be right relative to each other. A finished segment
+is given its real time, a running one that counts ticks is projected from its
+rate, and a segment with one tick fills by the clock against its guess and
+waits at 95% until it ends.
+
+**Or use the helper**, which does all of the above (Python 3, on Windows or
+inside WSL):
+
+```
+python tools\progress.py start nightly "nightly build" compiling:10m:240 testing:15m:1800 packaging:60s
+python tools\progress.py tick nightly 5        (5 more units of the running segment)
+python tools\progress.py next nightly          (finish it, start the next)
+python tools\progress.py done nightly          (or: fail nightly "reason")
+```
+
+From Python, `import progress` and call `progress.start`, `progress.tick`,
+`progress.next`, `progress.done`. The format and the bar's arithmetic are
+written out in [`docs/tasks.md`](docs/tasks.md).
+
 ## Using it
 
 | To | Do this |
@@ -95,6 +158,7 @@ Nothing has to be installed for this either.
 | Change the city | Right-click, **Set weather location…** |
 | Refresh now, edit settings, exit | Right-click the widget or the tray icon |
 | Start with Windows | Tray icon, **Start with Windows** |
+| Dismiss a task pane | Right-click it, **Dismiss** |
 
 The dots in the top strip turn red when a data source cannot be reached.
 
@@ -116,6 +180,8 @@ widget reloads.
 | `weather.temperatureUnit`, `weather.precipitationUnit` | `fahrenheit`, `inch` | Or `celsius`, `mm` |
 | `weather.animateRain`, `weather.rainFps` | `true`, `10` | The falling-rain animation |
 | `stocks.rowVh`, `weather.rowVh` | `2.4` | Row height, in hundredths of the display height (see sizes below) |
+| `tasks.enabled`, `tasks.dir` | `true`, `""` | Task panes, and their folder (`""` = `%LOCALAPPDATA%\Pixill\tasks`) |
+| `tasks.keepDoneSeconds`, `tasks.maxShown` | `300`, `4` | How long a finished task stays; how many panes at most |
 | `theme` | `system` | Follow Windows, or force `dark` / `light` |
 | `accentTint` | `0.08` | How far the background leans toward your Windows accent colour |
 | `pixelFont`, `pixelFontGrid` | Jersey 15, `15` | The font file and its design height; `""` falls back to Segoe UI |
@@ -210,7 +276,8 @@ an alternative font can be selected in the settings.
 ```
 src\Program.cs      start-up, tray icon, config reload, theme and visibility triggers
 src\WidgetForm.cs   the desktop-pinned window, refresh scheduling, colours and fonts
-src\DeskWidget.cs   layout, drawing and mouse handling for stocks and weather
+src\DeskWidget.cs   layout, drawing and mouse handling for stocks, weather and task panes
+src\Tasks.cs        the task files: reading, watching the folder, the bar's arithmetic
 src\Data.cs         Yahoo Finance and Open-Meteo clients
 src\Config.cs       config.json
 src\SearchPopup.cs  the type-to-search box
@@ -220,6 +287,7 @@ installer\Pixill.wxs   the MSI, as a WiX Toolset 3 definition
 tools\build-msi.ps1    builds dist\ (exe, MSI, SHA256SUMS.txt); fetches WiX once into .wix\
 tools\make-gif.ps1     turns --frames output into the looping GIF on this page
 tools\make-anatomy.ps1 draws the labelled weather-row figure
+tools\progress.py      writes task files for the progress panes (command line or import)
 .github\workflows\build.yml  the public build: test, attest, publish a release for a tag
 ```
 

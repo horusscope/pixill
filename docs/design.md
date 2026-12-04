@@ -55,6 +55,13 @@ because a shared width looks deliberate where two nearly-equal widths look
 like a mistake. The stock rows decide the width; the weather charts absorb
 whatever is left.
 
+Leaving Show desktop has its own wrinkle. When your windows come back the
+desktop window is still raised for a few frames, so a widget sent straight to
+the bottom at that moment lands underneath it and blinks out. Pixill therefore
+leaves the topmost band and settles directly above the desktop window; when
+Windows lowers the desktop again it passes below the widget, and both are back
+where they belong.
+
 ## Doing nothing when hidden
 
 Each data source ("feed") has its own interval. A single timer sleeps until
@@ -193,6 +200,28 @@ one thing at a time was what made a choice possible.
 The grid lives in source. The tray icon is drawn from it at run time, and the
 build asks the program to write the same grid out as an .ico for the exe.
 
+## Task panes
+
+A long job is the other thing worth a glance at the desktop. Any program can
+show one by writing a JSON file into a folder ([tasks.md](tasks.md)); a file
+was chosen over a socket or a command line because every language can write
+one, nothing has to be running to receive it, and Windows reports the change
+to Pixill, so there is no polling here either.
+
+A job is described as segments, each with a guessed duration and a count of
+ticks. Guesses are usually wrong in absolute terms, so the bar treats them
+only as proportions and replaces them as facts arrive: a finished segment
+takes its real time, a running one that counts ticks is projected from its
+rate, and only segments that have not started still rest on the guess. A
+segment that cannot count (one long step) fills by the clock against its
+guess and waits at 95% until it ends, which is honest about being a guess.
+
+Each job is its own pane under the weather: a line saying what is happening
+now, then a framed bar of slanted blocks in the accent colour, in the manner
+of a battery gauge. The panes are repainted once a second while a job is
+shown and the widget is visible, and they are gone when there is nothing to
+show.
+
 ## Implementation choices
 
 **C# on Windows Forms, .NET Framework 4.8.** The Framework ships inside
@@ -200,7 +229,7 @@ Windows 10 and 11, so there is no runtime to install, and Windows also ships
 a C# compiler, so there is nothing to install to build either. The code
 stays within what that older compiler accepts. Drawing is done by hand
 (GDI text, GDI+ rectangles); there is no layout framework and there are no
-packages. The resulting program is a single exe of about 175 KB, most of it the
+packages. The resulting program is a single exe of about 180 KB, most of it the
 embedded font, and settles at about 50 MB of working set, most of which is
 the runtime itself.
 

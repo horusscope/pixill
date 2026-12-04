@@ -424,7 +424,7 @@ namespace Pixill
         }
 
         /// <summary>While "Show desktop" (Win+D) is active the desktop is raised above every window, so float above it.</summary>
-        public void SetShowDesktopMode(bool on)
+        public void SetShowDesktopMode(bool on, IntPtr desktop)
         {
             if (!IsHandleCreated || on == !pinBottom) return;
             if (on)
@@ -434,9 +434,23 @@ namespace Pixill
             }
             else
             {
-                Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                // Leaving the topmost band puts the widget at the top of the ordinary windows, above the desktop
+                // window, which is still raised at this moment. Going straight to the bottom from here would put
+                // the widget underneath that raised desktop until Windows lowers it (the widget blinked out for a
+                // few frames). So settle directly above the desktop instead: the windows being restored stay
+                // above the widget, and when the desktop drops back to the bottom it passes below it.
+                uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
+                Native.SetWindowPos(Handle, Native.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                bool placed = false;
+                if (desktop != IntPtr.Zero && Native.IsAbove(Handle, desktop))
+                {
+                    IntPtr above = Native.GetWindow(desktop, 3 /* GW_HWNDPREV */);
+                    bool topmost = above != IntPtr.Zero && (Native.GetWindowLongPtr(above, Native.GWL_EXSTYLE).ToInt64() & 0x8) != 0;
+                    if (above != IntPtr.Zero && above != Handle && !topmost) Native.SetWindowPos(Handle, above, 0, 0, 0, 0, flags);
+                    placed = true;
+                }
                 pinBottom = true;
-                SendToBottom();
+                if (!placed) SendToBottom();
             }
         }
 

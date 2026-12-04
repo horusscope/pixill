@@ -33,6 +33,15 @@ namespace Pixill
         public double amountScale = 0.25;               // 0.25"/hour is roughly where "heavy rain" starts. Rain amount that fills the top half of a row; grows in whole steps if the week exceeds it
     }
 
+    class TasksConfig
+    {
+        public bool enabled = true;             // rows appear only while there is a task to show
+        public string dir = "";                 // folder of task files; "" = %LOCALAPPDATA%\Pixill\tasks
+        public int keepDoneSeconds = 300;       // a finished task stays this long
+        public int staleHours = 24;             // a running task not written to for this long is dropped
+        public int maxShown = 4;
+    }
+
     class AppConfig
     {
         public double opacity = 0.92;
@@ -46,6 +55,7 @@ namespace Pixill
         public int? x, y;                       // top-left corner of the window; null = top-right of the primary display
         public StocksConfig stocks = new StocksConfig();
         public WeatherConfig weather = new WeatherConfig();
+        public TasksConfig tasks = new TasksConfig();
 
         static string filePath;
 
@@ -105,6 +115,7 @@ namespace Pixill
                 if (cfg == null) cfg = new AppConfig();
                 if (cfg.stocks == null) cfg.stocks = new StocksConfig();
                 if (cfg.weather == null) cfg.weather = new WeatherConfig();
+                if (cfg.tasks == null) cfg.tasks = new TasksConfig();
                 if (cfg.stocks.symbols == null) cfg.stocks.symbols = new List<string>();
                 if (cfg.stocks.labels == null) cfg.stocks.labels = new Dictionary<string, string>();
                 return cfg;

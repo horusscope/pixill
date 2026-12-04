@@ -16,6 +16,9 @@ namespace Pixill
     /// the chance of rain grows up from the bottom and the amount grows down from the top; each is limited to
     /// half the row. The amount that fills the top half is the same for every row and is printed once.
     ///
+    /// Tasks: while a long-running job reports progress (Tasks.cs), two rows per job under the weather: its name,
+    /// the step it is on, percent and time left, then a bar with one stretch per step.
+    ///
     /// The stock rows set the window width; the weather charts stretch or shrink to fit it.
     /// </summary>
     sealed class DeskWidget : WidgetForm
@@ -49,6 +52,14 @@ namespace Pixill
         int animTicks;
         bool rainAhead, animVisible;
 
+        // tasks section
+        TasksConfig T { get { return Cfg.tasks; } }
+        readonly TaskStore taskStore;
+        readonly Timer taskTimer = new Timer { Interval = 1000 };
+        List<TaskInfo> tasks = new List<TaskInfo>();
+        int tTop, tRowH;
+        Rectangle tasksRect;
+
         Point downPt;
         bool moveArmed, moved;
 
@@ -70,6 +81,14 @@ namespace Pixill
             {
                 weatherFeed = new Feed { RefreshMs = () => W.refreshMs, Fetch = FetchWeather };
                 Feeds.Add(weatherFeed);
+            }
+            if (T.enabled)
+            {
+                taskStore = new TaskStore(TaskStore.ResolveDir(T.dir), this);
+                tasks = VisibleTasks();
+                taskStore.Changed += delegate { TasksChanged(); };
+                taskTimer.Tick += delegate { TaskStep(); };
+                if (tasks.Count > 0) taskTimer.Start();
             }
         }
 
@@ -120,6 +139,27 @@ namespace Pixill
 
         public override void StepAnimation() { frame++; }
 
+        List<TaskInfo> VisibleTasks() { return taskStore.Visible(T.keepDoneSeconds, T.staleHours, T.maxShown); }
+
+        /// <summary>A task file was written, added or removed.</summary>
+        void TasksChanged()
+        {
+            if (IsDisposed) return;
+            tasks = VisibleTasks();
+            if (tasks.Count > 0) taskTimer.Start(); else taskTimer.Stop();
+            Relayout();
+        }
+
+        /// <summary>
+        /// Once a second while a task is shown: the time left counts down and a step without ticks creeps forward,
+        /// and a finished task leaves when its time is up. Only the task rows are repainted, and only if visible.
+        /// </summary>
+        void TaskStep()
+        {
+            if (VisibleTasks().Count != tasks.Count) { TasksChanged(); return; }
+            if (IsHandleCreated && IsDesktopVisible()) Invalidate(tasksRect);
+        }
+
         static uint Hash(int a, int b, int c)
         {
             uint h = (uint)(a * 73856093) ^ (uint)(b * 19349663) ^ (uint)(c * 83492791);
@@ -129,7 +169,12 @@ namespace Pixill
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) rainTimer.Dispose();
+            if (disposing)
+            {
+                rainTimer.Dispose();
+                taskTimer.Dispose();
+                if (taskStore != null) taskStore.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -241,7 +286,15 @@ namespace Pixill
                 y += wRowH + DayCount * wRowH;                  // header row + one row per day
             }
 
+            tTop = y; tRowH = baseH;
+            if (tasks.Count > 0)
+            {
+                if (width == 0) width = (int)(12 * Vw);         // only when neither stocks nor weather set the width
+                y += tasks.Count * 2 * tRowH;
+            }
+
             width = Math.Max(width, 60);
+            tasksRect = tasks.Count > 0 ? new Rectangle(0, tTop, width, tasks.Count * 2 * tRowH) : Rectangle.Empty;
             chartsRect = W.enabled ? new Rectangle(width - pad - plotW, wTop + wRowH, plotW, DayCount * wRowH) : Rectangle.Empty;
             return new Size(width, y + pad / 3);
         }
@@ -267,6 +320,11 @@ namespace Pixill
                 PaintWeather(g, w, true);
                 return;
             }
+            if (!tasksRect.IsEmpty && tasksRect.Contains(e.ClipRectangle))
+            {
+                PaintTasks(g, w);
+                return;
+            }
 
             // grip strip: a row of dots; red while any data is failing to load
             bool failing = Feeds.Any(f => f.Error != null);
@@ -276,6 +334,101 @@ namespace Pixill
 
             if (S.enabled) PaintStocks(g, w);
             if (W.enabled) PaintWeather(g, w, false);
+            if (tasks.Count > 0) PaintTasks(g, w);
+        }
+
+        // One pane per task, stacked under the weather: a line of text (what the task is doing now, percent and
+        // time left), then a framed bar.
+        void PaintTasks(Graphics g, int w)
+        {
+            double now = TaskInfo.Now();
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                var t = tasks[i];
+                int top = tTop + i * 2 * tRowH;
+                Theme.DrawDivider(g, 0, w, top);
+
+                double remaining;
+                double frac = t.Progress(now, out remaining);
+                Color c = t.state == "done" ? Theme.Up : t.state == "failed" ? Theme.Down : Theme.Text;
+                string right = t.state == "failed" ? "failed"
+                    : t.state == "done" ? "done " + TaskInfo.Span(t.ended - t.started)
+                    : ((int)Math.Floor(frac * 100)).ToString() + "%  ~" + TaskInfo.Span(remaining);
+                int wRight = Theme.Measure(right, fStock);
+                TextRenderer.DrawText(g, right, fStock, new Rectangle(w - pad - wRight, top, wRight, tRowH), c, Theme.R);
+
+                // the step the task is on (with its count, when it has one); the task's own name follows, dimmed
+                var cur = t.Current;
+                string step = cur == null || !t.Running ? t.title : cur.name + (cur.ticks > 1 ? "  " + cur.done + "/" + cur.ticks : "");
+                int room = Math.Max(0, w - 2 * pad - wRight - gap);
+                int wStep = Math.Min(Theme.Measure(step, fStock), room);
+                TextRenderer.DrawText(g, step, fStock, new Rectangle(pad, top, wStep, tRowH), Theme.Text, Theme.L | TextFormatFlags.EndEllipsis);
+                int wName = room - wStep - gap;
+                if (cur != null && t.Running && wName > 8 * px)
+                    TextRenderer.DrawText(g, t.title, fSmall, new Rectangle(pad + wStep + gap, top, wName, tRowH), Theme.Dim, Theme.L | TextFormatFlags.EndEllipsis);
+
+                DrawTaskBar(g, new Rectangle(pad, top + tRowH, w - 2 * pad, tRowH), t, frac, now);
+            }
+        }
+
+        /// <summary>
+        /// A frame one pixel thick, one empty pixel inside it, then the bar: slanted blocks in the accent colour
+        /// with a one-pixel stepped gap between them, like a battery gauge. ("Pixel" = one retro pixel.)
+        /// The steps of the task are marked by notches under the frame, spaced by their share of the time.
+        /// </summary>
+        void DrawTaskBar(Graphics g, Rectangle area, TaskInfo t, double frac, double now)
+        {
+            int rows = Math.Max(3, (int)Math.Round(tRowH * 0.34 / px));         // height of the bar itself, in retro pixels
+            int cols = (area.Width - 4 * px) / px;
+            if (cols < 4) return;
+            int outerW = (cols + 4) * px, outerH = (rows + 4) * px;
+            int x0 = area.Left, y0 = area.Top + (area.Height - outerH) / 2 - px;
+            Color fill = t.state == "done" ? Theme.Up : t.state == "failed" ? Theme.Down : Theme.Accent;
+
+            using (var frame = new SolidBrush(Theme.Shine))
+            {
+                g.FillRectangle(frame, x0, y0, outerW, px);
+                g.FillRectangle(frame, x0, y0 + outerH - px, outerW, px);
+                g.FillRectangle(frame, x0, y0, px, outerH);
+                g.FillRectangle(frame, x0 + outerW - px, y0, px, outerH);
+            }
+
+            int lit = (int)Math.Floor(frac * cols + 1e-9);
+            if (frac > 0 && lit == 0) lit = 1;                                  // any progress shows
+            int period = rows + 1;                                              // a block as wide as the bar is tall, then the gap
+            int bx = x0 + 2 * px, by = y0 + 2 * px;
+            using (var on = new SolidBrush(fill))
+                for (int r = 0; r < rows; r++)
+                {
+                    // draw each row as runs of lit pixels; the gap moves one pixel per row, which makes the slant
+                    int run = -1;
+                    for (int cidx = 0; cidx <= lit; cidx++)
+                    {
+                        bool gapHere = cidx == lit || (cidx + r) % period == period - 1;
+                        if (!gapHere) { if (run < 0) run = cidx; continue; }
+                        if (run >= 0) g.FillRectangle(on, bx + run * px, by + r * px, (cidx - run) * px, px);
+                        run = -1;
+                    }
+                }
+
+            // notches where one step ends and the next begins
+            double total = 0, acc = 0;
+            foreach (var s in t.segments) total += t.Weight(s, now);
+            if (total <= 0) return;
+            using (var mark = new SolidBrush(Theme.Dim))
+                for (int k = 0; k + 1 < t.segments.Count; k++)
+                {
+                    acc += t.Weight(t.segments[k], now);
+                    int cx = (int)Math.Round(acc / total * cols);
+                    if (cx > 0 && cx < cols) g.FillRectangle(mark, bx + cx * px, y0 + outerH, px, px);
+                }
+        }
+
+        int TaskAt(Point p)
+        {
+            if (tasks.Count == 0 || p.Y < tTop) return -1;
+            int i = (p.Y - tTop) / (2 * tRowH);
+            return i >= 0 && i < tasks.Count ? i : -1;
         }
 
         void PaintStocks(Graphics g, int w)
@@ -520,7 +673,7 @@ namespace Pixill
                     Cfg.Save();
                 }
             }
-            else if (moveArmed && !moved && W.enabled && !HasLocation && e.Y >= wTop) SetLocation();
+            else if (moveArmed && !moved && W.enabled && !HasLocation && e.Y >= wTop && e.Y < tTop) SetLocation();
             dragIdx = dropIdx = -1; dragging = false; moveArmed = false;
             Invalidate();
         }
@@ -551,6 +704,12 @@ namespace Pixill
                 }
             }
             if (W.enabled) menu.Items.Add("Set weather location…", null, delegate { SetLocation(); });
+            int taskIdx = TaskAt(at);
+            if (taskIdx >= 0)
+            {
+                var task = tasks[taskIdx];
+                menu.Items.Add("Dismiss " + task.title, null, delegate { taskStore.Dismiss(task); TasksChanged(); });
+            }
             menu.Items.Add(new ToolStripSeparator());
             AddCommonMenuItems(menu);
             menu.Closed += delegate { BeginInvoke((Action)menu.Dispose); };

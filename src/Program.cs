@@ -54,6 +54,7 @@ namespace Pixill
         IntPtr reorderHook, rootWindow;
         Native.WinEventProc reorderProc;
         bool lifted;                            // the widget is floating above a raised desktop
+        IntPtr raisedDesktop;                   // the desktop window that was raised when the widget was lifted
         NotifyIcon tray;
         FileSystemWatcher watcher;
         Control marshal;                        // gives background threads a way onto the UI thread
@@ -226,9 +227,10 @@ namespace Pixill
             // "Show desktop" raises the desktop window above everything; a plain click on the wallpaper does not.
             bool showDesktop = hwnd != IntPtr.Zero && Native.IsDesktopClass(hwnd) && DesktopIsRaised(hwnd);
             lifted = showDesktop;
+            if (showDesktop) raisedDesktop = hwnd;
             foreach (var w in widgets)
             {
-                w.SetShowDesktopMode(showDesktop);
+                w.SetShowDesktopMode(showDesktop, raisedDesktop);
                 w.Kick();
             }
         }
